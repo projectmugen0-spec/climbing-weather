@@ -1,7 +1,7 @@
 // Service Worker - クライミング天気アプリ自動更新対応版
-// バージョン：v2（2026-04-09）
+// バージョン：v3（2026-05-12）
 
-const CACHE_VERSION = 'climbing-weather-v2';
+const CACHE_VERSION = 'climbing-weather-v3';
 const CACHE_NAME = CACHE_VERSION;
 
 // キャッシュするファイル一覧
@@ -16,7 +16,7 @@ const FILES_TO_CACHE = [
 // ============================================
 self.addEventListener('install', event => {
   console.log('[SW] インストール開始:', CACHE_NAME);
-  
+
   event.waitUntil(
     caches.open(CACHE_NAME)
       .then(cache => {
@@ -27,7 +27,7 @@ self.addEventListener('install', event => {
           });
       })
   );
-  
+
   // 新しいバージョンを待たずにすぐに有効化
   self.skipWaiting();
 });
@@ -37,11 +37,11 @@ self.addEventListener('install', event => {
 // ============================================
 self.addEventListener('activate', event => {
   console.log('[SW] アクティベート開始');
-  
+
   event.waitUntil(
     caches.keys().then(cacheNames => {
       console.log('[SW] キャッシュ一覧:', cacheNames);
-      
+
       // 古いバージョンのキャッシュを削除
       return Promise.all(
         cacheNames.map(cacheName => {
@@ -53,7 +53,7 @@ self.addEventListener('activate', event => {
       );
     })
   );
-  
+
   // 古いクライアントを即座に新しいバージョンに更新
   self.clients.claim();
 });
@@ -64,11 +64,11 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const { request } = event;
   const url = new URL(request.url);
-  
+
   // ============================================
   // 戦略1：API呼び出し（常に最新データ）
   // ============================================
-  if (url.pathname.includes('/api') || 
+  if (url.pathname.includes('/api') ||
       url.hostname.includes('api.open-meteo.com')) {
     // ネットワークファースト
     event.respondWith(
@@ -89,19 +89,21 @@ self.addEventListener('fetch', event => {
         })
     );
   }
-  
+
   // ============================================
-  // 戦略2：HTML・CSS・JS（キャッシュ優先）
+  // 戦略2：HTML・CSS・JS・画像（キャッシュ優先）
   // ============================================
-  else if (request.method === 'GET' && 
+  else if (request.method === 'GET' &&
            (url.pathname.endsWith('.html') ||
             url.pathname.endsWith('.js') ||
             url.pathname.endsWith('.css') ||
             url.pathname.endsWith('.json') ||
             url.pathname.endsWith('.png') ||
+            url.pathname.endsWith('.jpg') ||
+            url.pathname.endsWith('.jpeg') ||
             url.pathname.endsWith('.svg') ||
             url.pathname === '/')) {
-    
+
     event.respondWith(
       caches.match(request)
         .then(response => {
@@ -110,7 +112,7 @@ self.addEventListener('fetch', event => {
             console.log('[SW] キャッシュから取得:', request.url);
             return response;
           }
-          
+
           // キャッシュなければ、ネットワークから取得してキャッシュに保存
           return fetch(request)
             .then(response => {
@@ -138,7 +140,7 @@ self.addEventListener('fetch', event => {
         })
     );
   }
-  
+
   // ============================================
   // その他（デフォルト動作）
   // ============================================
