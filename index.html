@@ -2985,16 +2985,32 @@
 
   // Touch swipe support on detail view
   (function() {
-    var startX = null;
+    var startX = null, startY = null, insideHScroll = false;
     var el = document.getElementById('view-detail');
     el.addEventListener('touchstart', function(e) {
       startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      // タッチ起点が横スクロール可能なコンテナ内かチェック
+      insideHScroll = false;
+      var node = e.target;
+      while (node && node !== el) {
+        if (node.scrollWidth > node.clientWidth + 5) {
+          insideHScroll = true;
+          break;
+        }
+        node = node.parentElement;
+      }
     }, { passive: true });
     el.addEventListener('touchend', function(e) {
       if (startX === null) return;
       var dx = e.changedTouches[0].clientX - startX;
-      startX = null;
-      if (Math.abs(dx) < 60) return; // threshold
+      var dy = e.changedTouches[0].clientY - startY;
+      startX = null; startY = null;
+      // 横スクロールコンテナ内のタッチは無視
+      if (insideHScroll) return;
+      // 縦成分が横成分より大きい場合は無視（縦スクロール中）
+      if (Math.abs(dy) > Math.abs(dx) * 0.7) return;
+      if (Math.abs(dx) < 60) return;
       navigateArea(dx < 0 ? 1 : -1);
     }, { passive: true });
   })();
