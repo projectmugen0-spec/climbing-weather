@@ -1932,6 +1932,24 @@
         wind: parseFloat(day.wind), precip: parseFloat(day.precip)||0
       });
     }
+    // コアタイム緩和（10〜15時の過半数が良好なら「難しい」→「登れる」に緩和）
+    // 朝夕に雨があっても昼間に登れる窓があるケースに対応
+    if (judge.key === 'tough') {
+      var peakHours = daytimeHourly.filter(function(h) {
+        var hr = parseInt(h.time.slice(0, 2));
+        return hr >= 10 && hr < 15;
+      });
+      if (peakHours.length > 0) {
+        var peakGood = 0;
+        peakHours.forEach(function(h) {
+          var pj = judgeClimbability({ temp:h.temp, humidity:h.hum, wind:h.wind, precip:h.precip });
+          if (pj.key === 'best' || pj.key === 'climbable') peakGood++;
+        });
+        if (peakGood > peakHours.length / 2) {
+          judge = { key:'climbable', text:t('climbable'), cls:'good' };
+        }
+      }
+    }
     // 当日午前の雨補正（7〜12時に雨 → 午後晴れでも岩は濡れている可能性）
     if (day.hourly && day.hourly.length > 0) {
       var morningRain = 0;
