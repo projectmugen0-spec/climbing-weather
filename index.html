@@ -588,7 +588,7 @@
       font-size: 9px; font-weight: 600; text-align: center;
       white-space: nowrap; letter-spacing: 0.01em;
     }
-    .fsl-best    { color: var(--tertiary); }
+    .fsl-best    { color: #15803d; }
     .fsl-good    { color: var(--climbable); }
     .fsl-marginal{ color: var(--warn-amber); }
     .fsl-tough   { color: var(--error); }
@@ -1932,6 +1932,24 @@
         wind: parseFloat(day.wind), precip: parseFloat(day.precip)||0
       });
     }
+    // 当日午前の雨補正（7〜12時に雨 → 午後晴れでも岩は濡れている可能性）
+    if (day.hourly && day.hourly.length > 0) {
+      var morningRain = 0;
+      day.hourly.forEach(function(h) {
+        var hour = parseInt(h.time.slice(0, 2));
+        if (hour >= 7 && hour < 12) morningRain += (h.precip || 0);
+      });
+      morningRain = Math.round(morningRain * 10) / 10;
+      // 判定が良い場合のみ下方修正（tough/notDry はそのまま維持）
+      var goodKeys = ['best', 'climbable', 'marginal'];
+      if (goodKeys.indexOf(judge.key) !== -1) {
+        if (morningRain >= 5) {
+          judge = { key:'notDry',      text:t('notDry'),      cls:'tough' };
+        } else if (morningRain >= 2) {
+          judge = { key:'possiblyWet', text:t('possiblyWet'), cls:'marginal' };
+        }
+      }
+    }
     // Apply prev-day rain correction（時刻考慮版）
     // 夕方以降の雨は乾く時間が少ない → 厳しく判定
     // 早朝のみの雨は乾燥時間が取れる → 緩く判定
@@ -2085,9 +2103,23 @@
 
       var days = d.time.map(function(date, i) {
         var humAvg = Math.round((d.relative_humidity_2m_max[i]+d.relative_humidity_2m_min[i])/2);
+        // 昼間（9〜18時）の最頻WMOコードでアイコンを決定（早朝の雨コードを除外）
+        var daytimeWmo = d.weather_code[i]; // フォールバック：日単位WMO
+        var dayHours = (hourlyByDate[date] || []).filter(function(h) {
+          var hr = parseInt(h.time.slice(0, 2));
+          return hr >= 9 && hr < 18;
+        });
+        if (dayHours.length > 0) {
+          var freq = {};
+          dayHours.forEach(function(h) { freq[h.wmo] = (freq[h.wmo] || 0) + 1; });
+          var best = 0;
+          Object.keys(freq).forEach(function(code) {
+            if (freq[code] > best) { best = freq[code]; daytimeWmo = parseInt(code); }
+          });
+        }
         return {
           date:       date,
-          wmo:        d.weather_code[i],
+          wmo:        daytimeWmo,
           tempMax:    Math.round(d.temperature_2m_max[i]),
           tempMin:    Math.round(d.temperature_2m_min[i]),
           humidity:   humAvg,
