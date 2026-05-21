@@ -1932,11 +1932,39 @@
         wind: parseFloat(day.wind), precip: parseFloat(day.precip)||0
       });
     }
-    // Apply prev-day rain correction
+    // Apply prev-day rain correction（時刻考慮版）
+    // 夕方以降の雨は乾く時間が少ない → 厳しく判定
+    // 早朝のみの雨は乾燥時間が取れる → 緩く判定
     if (prevDay && prevDay.precip !== '—') {
       var pp = parseFloat(prevDay.precip);
-      if (pp >= 5)      judge = { key:'notDry',      text:t('notDry'),      cls:'tough' };
-      else if (pp >= 2) judge = { key:'possiblyWet', text:t('possiblyWet'), cls:'marginal' };
+      if (pp >= 2) {
+        if (prevDay.hourly && prevDay.hourly.length > 0) {
+          var eveningRain = 0; // 17時以降（乾く時間が少ない）
+          var earlyRain   = 0; // 9時前（乾く時間が多い）
+          prevDay.hourly.forEach(function(h) {
+            var hour = parseInt(h.time.slice(0, 2));
+            if (hour >= 17) eveningRain += (h.precip || 0);
+            if (hour < 9)   earlyRain   += (h.precip || 0);
+          });
+          eveningRain = Math.round(eveningRain * 10) / 10;
+          earlyRain   = Math.round(earlyRain   * 10) / 10;
+          if (eveningRain >= 5) {
+            // 夕方以降に5mm超 → 翌朝も確実に濡れている
+            judge = { key:'notDry',      text:t('notDry'),      cls:'tough' };
+          } else if (eveningRain >= 2) {
+            // 夕方以降に2mm以上 → 可能性あり
+            judge = { key:'possiblyWet', text:t('possiblyWet'), cls:'marginal' };
+          } else if (earlyRain >= 10) {
+            // 早朝のみだが大雨(10mm超) → 可能性あり
+            judge = { key:'possiblyWet', text:t('possiblyWet'), cls:'marginal' };
+          }
+          // 早朝のみ・少量(< 10mm)なら補正なし（乾いている可能性が高い）
+        } else {
+          // 時間データなし → 従来通り日合計で判断
+          if (pp >= 5)      judge = { key:'notDry',      text:t('notDry'),      cls:'tough' };
+          else if (pp >= 2) judge = { key:'possiblyWet', text:t('possiblyWet'), cls:'marginal' };
+        }
+      }
     }
     return judge;
   }
@@ -2355,7 +2383,8 @@
     var scored = [];
     var today  = new Date();
     var weekendDates = [];
-    for (var d = 0; d < 14; d++) {
+    // 直近の土日のみ（8日以内）= 今週末の土日 or 祝日のみ対象
+    for (var d = 0; d < 8; d++) {
       var dt = new Date(today); dt.setDate(today.getDate() + d);
       var dow = dt.getDay();
       if (isWeekendOrHoliday(fmtISO(dt))) weekendDates.push(fmtISO(dt));
@@ -2394,12 +2423,12 @@
     if (scored.length === 0) { section.style.display = 'none'; return; }
 
     scored.sort(function(a, b) { return b.score - a.score; });
-    var top3 = scored.slice(0, 3);
+    var top4 = scored.slice(0, 4);
 
-    var medalIcons = ['🥇', '🥈', '🥉'];
+    var medalIcons = ['🥇', '🥈', '🥉', '4️⃣'];
 
     var html = '<div class="recommend-scroll-row">';
-    top3.forEach(function(item, i) {
+    top4.forEach(function(item, i) {
       var areaName = lang === 'en' ? (item.area.nameEn || item.area.name) : item.area.name;
       var areaPref = lang === 'en' ? (item.area.prefEn || item.area.pref) : item.area.pref;
       var cur      = item.result.current;
