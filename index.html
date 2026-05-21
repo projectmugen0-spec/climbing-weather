@@ -2103,15 +2103,22 @@
 
       var days = d.time.map(function(date, i) {
         var humAvg = Math.round((d.relative_humidity_2m_max[i]+d.relative_humidity_2m_min[i])/2);
-        // 昼間（9〜18時）の最頻WMOコードでアイコンを決定（早朝の雨コードを除外）
+        // 昼間（9〜18時）の代表WMOコードでアイコンを決定
+        // 実降水量が少ない時間帯は雨WMOコード(51+)を除外して晴れ/曇りコードを優先
         var daytimeWmo = d.weather_code[i]; // フォールバック：日単位WMO
         var dayHours = (hourlyByDate[date] || []).filter(function(h) {
           var hr = parseInt(h.time.slice(0, 2));
           return hr >= 9 && hr < 18;
         });
         if (dayHours.length > 0) {
+          var daytimePrecip = dayHours.reduce(function(s, h) { return s + (h.precip || 0); }, 0);
+          // 昼間の降水量が少ない(< 0.5mm)場合は雨WMOコードを除外して晴れ/曇りで代表
+          var candidates = (daytimePrecip < 0.5)
+            ? dayHours.filter(function(h) { return h.wmo < 50; })
+            : dayHours;
+          if (candidates.length === 0) candidates = dayHours; // フォールバック
           var freq = {};
-          dayHours.forEach(function(h) { freq[h.wmo] = (freq[h.wmo] || 0) + 1; });
+          candidates.forEach(function(h) { freq[h.wmo] = (freq[h.wmo] || 0) + 1; });
           var best = 0;
           Object.keys(freq).forEach(function(code) {
             if (freq[code] > best) { best = freq[code]; daytimeWmo = parseInt(code); }
