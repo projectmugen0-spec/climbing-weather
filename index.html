@@ -1843,15 +1843,54 @@
     return mk('wi-cloudy');
   }
 
+  // 日没時刻から「昼の判定に使う終了時刻」を求める（NOAA簡易式・JST）
+  // 例: 東京12月 日没16:28 → 17（16時台まで）、夏至 19:00 → 19。範囲は15〜19に制限。
+  function calcDayEndHr(dateStr, lat, lon) {
+    try {
+      var d = new Date(dateStr + 'T00:00:00Z');
+      var n = Math.floor((d - Date.UTC(d.getUTCFullYear(), 0, 0)) / 86400000);
+      var rad = Math.PI / 180, g = 2 * Math.PI / 365 * (n - 1);
+      var eq = 229.18 * (0.000075 + 0.001868*Math.cos(g) - 0.032077*Math.sin(g)
+             - 0.014615*Math.cos(2*g) - 0.040849*Math.sin(2*g));
+      var de = 0.006918 - 0.399912*Math.cos(g) + 0.070257*Math.sin(g)
+             - 0.006758*Math.cos(2*g) + 0.000907*Math.sin(2*g)
+             - 0.002697*Math.cos(3*g) + 0.00148*Math.sin(3*g);
+      var c = Math.cos(90.833*rad) / (Math.cos(lat*rad) * Math.cos(de)) - Math.tan(lat*rad) * Math.tan(de);
+      if (!(c >= -1 && c <= 1)) return 19;
+      var ha = Math.acos(c) / rad;
+      var sunsetJst = (720 - 4 * (lon - ha) - eq) / 60 + 9;
+      return Math.max(15, Math.min(19, Math.ceil(sunsetJst)));
+    } catch (e) { return 19; }
+  }
+
+  // 暦の上での「前日」データを返す（週末のみ表示でも前日がずれない）
+  // 表示範囲の初日は、取得時に別枠で保持した result.prev を使う
+  function prevOf(result, day) {
+    if (!result || !result.days || !day) return null;
+    var i = result.days.indexOf(day);
+    if (i < 0) {
+      for (var k = 0; k < result.days.length; k++)
+        if (result.days[k].date === day.date) { i = k; break; }
+    }
+    if (i > 0) return result.days[i - 1];
+    if (i === 0) return result.prev || null;
+    return null;
+  }
+
   function judgeClimbability(data) {
     var temp     = data.temp;
     var humidity = data.humidity;
     var wind     = data.wind;
     var precip   = data.precip;
+    var prob     = (data.prob != null) ? data.prob : null;
 
-    // 降水あり → 難しい（岩が濡れる）
-    if (precip > 0)
-      return { key:'tough',      text:t('tough'),      cls:'tough' };
+    // 降水量による判定
+    //  0.5mm以上            → 難しい（岩が濡れる）
+    //  0.1〜0.4mm（霧雨程度）→ 降水確率30%未満なら無視、それ以外は「湿ってる」
+    if (precip >= 0.5)
+      return { key:'tough',       text:t('tough'),       cls:'tough' };
+    if (precip > 0 && (prob === null || prob >= 30))
+      return { key:'possiblyWet', text:t('possiblyWet'), cls:'marginal' };
 
     // 強風（湿度より優先）
     if (wind >= 8)
@@ -1898,13 +1937,13 @@
   function getDayJudge(day, prevDay) {
     var daytimeHourly = day.hourly.filter(function(h) {
       var hour = parseInt(h.time.slice(0,2));
-      return hour >= 7 && hour < 19;
+      return hour >= 7 && hour < (day.dayEndHr || 19);
     });
 
     var judge;
     if (daytimeHourly.length > 0) {
       var daytimeJudges = daytimeHourly.map(function(h) {
-        return judgeClimbability({ temp:h.temp, humidity:h.hum, wind:h.wind, precip:h.precip });
+        return judgeClimbability({ temp:h.temp, humidity:h.hum, wind:h.wind, precip:h.precip, prob:h.prob });
       });
       var counts = { good:0, warn:0, bad:0 };
       var warnCounts = {};
@@ -1931,7 +1970,7 @@
     } else {
       judge = judgeClimbability({
         temp: day.tempMax, humidity: day.humidity,
-        wind: parseFloat(day.wind), precip: parseFloat(day.precip)||0
+        wind: parseFloat(day.wind), precip: parseFloat(day.precip)||0, prob: day.precipProb
       });
     }
     // コアタイム緩和（10〜15時の過半数が良好なら「難しい」→「登れる」に緩和）
@@ -1944,7 +1983,7 @@
       if (peakHours.length > 0) {
         var peakGood = 0;
         peakHours.forEach(function(h) {
-          var pj = judgeClimbability({ temp:h.temp, humidity:h.hum, wind:h.wind, precip:h.precip });
+          var pj = judgeClimbability({ temp:h.temp, humidity:h.hum, wind:h.wind, precip:h.precip, prob:h.prob });
           if (pj.key === 'best' || pj.key === 'climbable') peakGood++;
         });
         if (peakGood > peakHours.length / 2) {
@@ -2068,7 +2107,10 @@
   async function fetchArea(area) {
     var startVal = document.getElementById('start-date').value;
     var endVal   = document.getElementById('end-date').value;
-    var cacheKey = 'apf_' + area.name + '_' + startVal + '_' + endVal;
+    var cacheKey = 'apf2_' + area.name + '_' + startVal + '_' + endVal;
+    // 開始日の前日分も取得（前日の雨による「乾いていない」補正を初日にも効かせる）
+    var _sd = new Date(startVal + 'T00:00:00'); _sd.setDate(_sd.getDate() - 1);
+    var fetchStart = fmtISO(_sd);
     try {
       var cached = localStorage.getItem(cacheKey);
       if (cached) {
@@ -2082,7 +2124,7 @@
       var jmaParams = [
         'latitude='+area.lat, 'longitude='+area.lon,
         'timezone=Asia/Tokyo', 'wind_speed_unit=ms',
-        'start_date='+startVal, 'end_date='+endVal,
+        'start_date='+fetchStart, 'end_date='+endVal,
         'models=jma_seamless',
         'current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code,precipitation',
         'daily=weather_code,temperature_2m_max,temperature_2m_min,relative_humidity_2m_max,relative_humidity_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max',
@@ -2094,7 +2136,7 @@
 
       var forecastParams = [
         'latitude='+area.lat, 'longitude='+area.lon,
-        'timezone=Asia/Tokyo', 'start_date='+startVal, 'end_date='+endVal,
+        'timezone=Asia/Tokyo', 'start_date='+fetchStart, 'end_date='+endVal,
         'hourly=precipitation_probability', 'daily=precipitation_probability_max',
       ].join('&');
       var forecastData = await fetchWithRetry('https://api.open-meteo.com/v1/forecast?'+forecastParams, 3, 1000);
@@ -2126,9 +2168,10 @@
         // 昼間（9〜18時）の代表WMOコードでアイコンを決定
         // 実降水量が少ない時間帯は雨WMOコード(51+)を除外して晴れ/曇りコードを優先
         var daytimeWmo = d.weather_code[i]; // フォールバック：日単位WMO
+        var dayEndHr = calcDayEndHr(date, area.lat, area.lon);
         var dayHours = (hourlyByDate[date] || []).filter(function(h) {
           var hr = parseInt(h.time.slice(0, 2));
-          return hr >= 9 && hr < 18;
+          return hr >= 9 && hr < Math.min(18, dayEndHr);
         });
         if (dayHours.length > 0) {
           var daytimePrecip = dayHours.reduce(function(s, h) { return s + (h.precip || 0); }, 0);
@@ -2154,24 +2197,38 @@
           precipProb: d.precipitation_probability_max[i] != null ? d.precipitation_probability_max[i] : null,
           wind:       d.wind_speed_10m_max[i] != null ? d.wind_speed_10m_max[i].toFixed(1) : '—',
           hourly:     hourlyByDate[date] || [],
+          dayEndHr:   dayEndHr,
         };
       });
 
+      // 取得範囲の先頭（開始日の前日）は表示対象から外し、前日補正用に別枠で保持
+      var prevDayData = null;
+      if (days.length && days[0].date < startVal) prevDayData = days.shift();
+
+      // 「現在」= 今の時刻（JST）の時間枠。範囲内に今日が含まれない場合（未来日の指定）は開始日の12時を代表にする
+      var nowJst = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Tokyo' }); // 例: 2026-12-07 22:45:12
+      var nowKey = nowJst.slice(0, 10) + 'T' + nowJst.slice(11, 13);                 // 例: 2026-12-07T22
+      var ci = h.time.findIndex(function(tm) { return tm.slice(0, 13) === nowKey; });
+      if (ci < 0) ci = h.time.findIndex(function(tm) { return tm === startVal + 'T12:00'; });
+      if (ci < 0) ci = h.time.findIndex(function(tm) { return tm.slice(0, 10) >= startVal; });
+      if (ci < 0) ci = 0;
       var currentHourly = h.time.length > 0 ? {
-        temp:     Math.round(h.temperature_2m[0]),
-        humidity: h.relative_humidity_2m ? h.relative_humidity_2m[0] : null,
-        wind:     h.wind_speed_10m && h.wind_speed_10m[0] != null ? parseFloat(h.wind_speed_10m[0].toFixed(1)) : 0,
-        precip:   h.precipitation && h.precipitation[0] != null ? h.precipitation[0] : 0,
-        wmo:      h.weather_code ? h.weather_code[0] : 0,
+        temp:     Math.round(h.temperature_2m[ci]),
+        humidity: h.relative_humidity_2m ? h.relative_humidity_2m[ci] : null,
+        wind:     h.wind_speed_10m && h.wind_speed_10m[ci] != null ? parseFloat(h.wind_speed_10m[ci].toFixed(1)) : 0,
+        precip:   h.precipitation && h.precipitation[ci] != null ? h.precipitation[ci] : 0,
+        prob:     h.precipitation_probability && h.precipitation_probability[ci] != null ? h.precipitation_probability[ci] : null,
+        wmo:      h.weather_code ? h.weather_code[ci] : 0,
       } : {
         temp: Math.round(c&&c.temperature_2m?c.temperature_2m:0),
         humidity: c&&c.relative_humidity_2m?c.relative_humidity_2m:0,
         wind: c&&c.wind_speed_10m?parseFloat(c.wind_speed_10m.toFixed(1)):0,
         precip: c&&c.precipitation?c.precipitation:0,
+        prob: null,
         wmo: c&&c.weather_code?c.weather_code:0,
       };
 
-      var result = { current: currentHourly, days: days };
+      var result = { current: currentHourly, days: days, prev: prevDayData };
       try { localStorage.setItem(cacheKey, JSON.stringify({time:Date.now(), data:result})); } catch(e) {}
       return result;
     } catch(e) {
@@ -2193,7 +2250,7 @@
   // ===========================================================
   // CACHE
   // ===========================================================
-  var CACHE_KEY = 'climbing_weather_cache';
+  var CACHE_KEY = 'climbing_weather_cache_v2';
   var CACHE_TTL = 30 * 60 * 1000; // 30 minutes
 
   function saveCache(results, startDate, endDate) {
@@ -2457,7 +2514,7 @@
         var totalScore = 0, dayChipData = [], matchedDays = 0;
         result.days.forEach(function(day, di) {
           if (weekendDates.indexOf(day.date) === -1) return;
-          var prevDay  = result.days[di - 1] || null;
+          var prevDay  = prevOf(result, day);
           var judge    = getDayJudge(day, prevDay);
           var dt2      = new Date(day.date + 'T00:00:00');
           var dow2     = dt2.getDay();
@@ -2553,7 +2610,7 @@
     }) : [];
 
     var rows = filteredDays.map(function(day, di) {
-      var prevDay  = filteredDays[di - 1];
+      var prevDay  = prevOf(result, day);
       var judge    = getDayJudge(day, prevDay);
       var info     = wmoToInfo(day.wmo);
       var dow      = getDow(day.date);
@@ -2565,7 +2622,7 @@
 
       var hourlyCards = day.hourly.filter(function(h){ return parseInt(h.time.slice(0,2)) % 3 === 0; }).map(function(h) {
         var hi = wmoToInfo(h.wmo);
-        var hj = judgeClimbability({temp:h.temp, humidity:h.hum, wind:h.wind, precip:h.precip});
+        var hj = judgeClimbability({temp:h.temp, humidity:h.hum, wind:h.wind, precip:h.precip, prob:h.prob});
         var isBest = hj.key === 'best' || hj.key === 'climbable';
         return '<div class="hsc' + (isBest ? ' hi' : '') + '">' +
           '<div class="hsc-time">' + h.time + '</div>' +
@@ -2777,7 +2834,7 @@
       var bestScore = -1;
       r.days.forEach(function(day, di) {
         if (wdIsos.indexOf(day.date) === -1) return;
-        var prevDay = r.days[di-1] || null;
+        var prevDay = prevOf(r, day);
         var j = getDayJudge(day, prevDay);
         var s = {best:4,climbable:3,marginal:1,possiblyWet:1,windStrong:1,tooHot:0,tooCold:0,tough:0,notDry:0}[j.key]||0;
         if (s > bestScore) bestScore = s;
@@ -3092,7 +3149,7 @@
     var cards = day.hourly.filter(function(h){ return parseInt(h.time.slice(0,2)) % 3 === 0; })
       .map(function(h) {
         var hi     = wmoToInfo(h.wmo);
-        var hj     = judgeClimbability({ temp:h.temp, humidity:h.hum, wind:h.wind, precip:h.precip });
+        var hj     = judgeClimbability({ temp:h.temp, humidity:h.hum, wind:h.wind, precip:h.precip, prob:h.prob });
         var isBest = hj.key === 'best' || hj.key === 'climbable';
         return '<div class="hsc' + (isBest ? ' hi' : '') + '">' +
           '<div class="hsc-time">' + h.time + '</div>' +
@@ -3189,7 +3246,7 @@
 
     // Forecast pills
     var pillsHtml = filteredDays.map(function(day, di) {
-      var prevDay = filteredDays[di-1];
+      var prevDay = prevOf(result, day);
       var judge   = getDayJudge(day, prevDay);
       var info    = wmoToInfo(day.wmo);
       var dow     = getDow(day.date);
